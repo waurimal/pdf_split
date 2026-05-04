@@ -1,0 +1,717 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>시각적 PDF 분할 도구</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 외부 라이브러리 로드 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script src="https://unpkg.com/pdf-lib/dist/pdf-lib.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    
+    <style>
+        /* 커스텀 스크롤바 */
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: #f1f1f1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+
+        /* 썸네일 스트립 가로 스크롤 영역 */
+        .strip-container {
+            width: 100%;
+            overflow-x: auto;
+            background-color: #f9fafb;
+            border-radius: 0.75rem;
+            padding: 30px 20px;
+            border: 1px solid #e5e7eb;
+            min-height: 280px;
+        }
+
+        .thumbnail-strip {
+            display: flex;
+            align-items: flex-start;
+            flex-wrap: nowrap;
+            width: max-content;
+        }
+
+        /* 개별 페이지 컨테이너 */
+        .page-item {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            position: relative;
+            width: 120px;
+        }
+
+        .part-badge {
+            position: absolute;
+            top: -28px;
+            left: 50%;
+            transform: translateX(-50%);
+            background-color: #1f2937;
+            color: white;
+            font-size: 11px;
+            font-weight: bold;
+            padding: 4px 8px;
+            border-radius: 12px;
+            white-space: nowrap;
+            z-index: 5;
+            display: none;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+
+        .page-item.start-of-part .part-badge { display: block; }
+
+        .canvas-wrapper {
+            width: 120px;
+            background-color: white;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+            border: 1px solid #e5e7eb;
+            position: relative;
+            min-height: 169px; /* A4 비율 대략적 높이 */
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border-radius: 4px;
+            overflow: hidden;
+        }
+
+        canvas {
+            max-width: 100%;
+            height: auto;
+            display: block;
+        }
+
+        .skeleton {
+            position: absolute;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: linear-gradient(90deg, #f0f0f0 25%, #e0e0e0 50%, #f0f0f0 75%);
+            background-size: 200% 100%;
+            animation: skeleton-loading 1.5s infinite;
+        }
+
+        @keyframes skeleton-loading {
+            0% { background-position: 200% 0; }
+            100% { background-position: -200% 0; }
+        }
+
+        /* 갭(분리선) 컨테이너 */
+        .gap-item {
+            width: 40px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            position: relative;
+            cursor: pointer;
+            flex-shrink: 0;
+            height: 170px;
+            margin-top: 0;
+        }
+
+        .split-line {
+            width: 2px;
+            height: 100%;
+            background-color: transparent;
+            transition: all 0.2s;
+            position: absolute;
+            left: 50%;
+            transform: translateX(-50%);
+        }
+
+        .gap-item:hover .split-line {
+            background-color: rgba(59, 130, 246, 0.3); /* blue-500 */
+            border-left: 2px dashed #3b82f6;
+            width: 0;
+        }
+
+        .gap-item.active .split-line {
+            background-color: transparent;
+            border-left: 2px dashed #3b82f6;
+            width: 0;
+        }
+
+        .split-btn {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%) scale(0.9);
+            background-color: #3b82f6; /* blue-500 */
+            color: white;
+            border-radius: 20px;
+            padding: 4px 8px;
+            font-size: 11px;
+            white-space: nowrap;
+            opacity: 0;
+            transition: all 0.2s;
+            pointer-events: none;
+            box-shadow: 0 2px 4px rgba(59, 130, 246, 0.3);
+            z-index: 10;
+        }
+
+        .gap-item:hover .split-btn {
+            opacity: 1;
+            transform: translate(-50%, -50%) scale(1);
+        }
+
+        .gap-item.active .split-btn {
+            opacity: 1;
+            transform: translate(-50%, -50%) scale(1);
+            background-color: #ef4444; /* red-500 for cancel */
+            content: "취소";
+            box-shadow: 0 2px 4px rgba(239, 68, 68, 0.3);
+        }
+        
+        .gap-item.active .split-btn::after {
+            content: "취소";
+            position: absolute; left:0; top:0; right:0; bottom:0;
+            background: #ef4444;
+            border-radius: 20px;
+            display: flex; align-items: center; justify-content: center;
+        }
+    </style>
+</head>
+<body class="bg-gray-50 min-h-screen font-sans text-gray-800 flex flex-col items-center py-10 px-4">
+
+    <!-- 메인 컨테이너 -->
+    <div class="w-full max-w-4xl bg-white rounded-2xl shadow-xl overflow-hidden flex flex-col">
+        
+        <!-- 헤더 영역 -->
+        <div class="bg-blue-600 text-white p-6 text-center">
+            <h1 class="text-2xl font-bold flex items-center justify-center gap-2">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-8 w-8" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2" />
+                </svg>
+                시각적 PDF 분할 도구
+            </h1>
+            <p class="text-blue-100 mt-2 text-sm">PDF를 눈으로 확인하며 원하는 페이지를 클릭해 분할하세요.</p>
+        </div>
+
+        <div class="p-8 w-full flex flex-col flex-grow">
+            <!-- 단계 1: 업로드 -->
+            <div id="upload-section" class="border-2 border-dashed border-gray-300 rounded-xl p-12 text-center transition-colors duration-200 ease-in-out hover:bg-blue-50 hover:border-blue-400 cursor-pointer">
+                <input type="file" id="file-input" accept="application/pdf" class="hidden">
+                
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-12 w-12 text-gray-400 mx-auto mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                </svg>
+                
+                <h3 class="text-lg text-gray-600 font-medium mb-2">PDF 파일을 여기에 드롭하세요</h3>
+                <p class="text-sm text-gray-500 mb-6">또는 아래 버튼을 클릭하여 파일을 선택하세요</p>
+                
+                <button onclick="document.getElementById('file-input').click()" class="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2.5 rounded-lg font-medium transition-colors focus:outline-none focus:ring-4 focus:ring-blue-300">
+                    PDF 파일 선택
+                </button>
+            </div>
+
+            <!-- 단계 2, 3: 워크스페이스 (썸네일 및 분할 설정) -->
+            <div id="workspace" class="hidden flex-col flex-grow">
+                <div class="flex flex-col md:flex-row justify-between items-end mb-6 gap-4 border-b border-gray-100 pb-6">
+                    <div class="flex flex-col gap-2 w-full md:w-1/2">
+                        <label for="split-input" class="text-sm font-semibold text-gray-700">텍스트 입력으로 분할 (선택사항)</label>
+                        <input type="text" id="split-input" placeholder="예: 3, 7, 12 또는 1-5, 6-10" class="px-3 py-2.5 border border-gray-300 rounded-lg text-sm w-full outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-colors">
+                        <div id="split-error" class="text-red-500 text-xs mt-1 hidden">유효하지 않은 형식입니다.</div>
+                    </div>
+                    
+                    <div class="flex gap-3 w-full md:w-auto">
+                        <button id="btn-reset" class="bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors flex-1 md:flex-none">
+                            초기화
+                        </button>
+                        <button id="btn-execute-split" class="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2.5 rounded-lg text-sm font-bold transition-colors flex-1 md:flex-none shadow-sm shadow-blue-200">
+                            이대로 분할하기
+                        </button>
+                    </div>
+                </div>
+
+                <div class="bg-amber-50 border border-amber-200 text-amber-700 p-3 rounded-lg text-sm mb-6 flex items-start gap-2">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+                    <span>페이지 사이를 클릭하여 분리 지점(가위)을 추가하거나 제거할 수 있습니다.</span>
+                </div>
+
+                <div class="strip-container flex-grow">
+                    <div class="thumbnail-strip" id="thumbnail-strip">
+                        <!-- JS로 동적 생성됨 -->
+                    </div>
+                </div>
+            </div>
+
+            <!-- 단계 4: 결과물 다운로드 -->
+            <div id="results-section" class="hidden flex-col">
+                <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-6 mb-6">
+                    <div class="flex flex-col sm:flex-row justify-between items-center gap-4">
+                        <div>
+                            <h3 class="text-emerald-700 font-bold text-lg flex items-center gap-2">
+                                <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+                                분할 완료!
+                            </h3>
+                            <p class="text-emerald-600 text-sm mt-1">총 <span id="result-count" class="font-bold">0</span>개의 파일이 생성되었습니다.</p>
+                        </div>
+                        <div class="flex gap-3 w-full sm:w-auto">
+                            <button onclick="location.reload()" class="bg-white border border-emerald-200 hover:bg-emerald-100 text-emerald-700 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors flex-1 sm:flex-none">
+                                새 작업
+                            </button>
+                            <button id="btn-download-zip" class="bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-2.5 rounded-lg text-sm font-bold transition-colors flex items-center justify-center gap-2 flex-1 sm:flex-none shadow-sm shadow-emerald-200">
+                                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>
+                                모두 ZIP 다운로드
+                            </button>
+                        </div>
+                    </div>
+                </div>
+                
+                <h3 class="text-md font-bold text-gray-800 mb-4">개별 파일 다운로드</h3>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4" id="result-list">
+                    <!-- 동적 생성 -->
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 푸터 영역 -->
+    <footer class="mt-auto pt-10 pb-2 text-center text-gray-400 text-[13px] font-medium leading-relaxed w-full">
+        <p>만든이: 곽현석(waurimal@snuecse.org)</p>
+        <p>Copyright © WaurimaL. All Rights Reserved.</p>
+    </footer>
+
+    <!-- 로딩 오버레이 -->
+    <div id="loading-overlay" class="fixed inset-0 bg-white/80 backdrop-blur-sm hidden flex-col items-center justify-center z-50">
+        <svg class="animate-spin h-10 w-10 text-blue-600 mb-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+        </svg>
+        <h3 id="loading-text" class="text-lg font-bold text-gray-800">처리 중입니다...</h3>
+    </div>
+
+<script>
+    // PDF.js 워커 설정
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+    // 전역 상태
+    const state = {
+        pdfBytes: null,
+        fileName: '',
+        baseName: '',
+        numPages: 0,
+        splitPoints: new Set(), // 분할 기준이 되는 페이지 번호 (해당 페이지 '이후' 분할)
+        generatedFiles: [] // { name, bytes, pageCount }
+    };
+
+    // DOM 요소
+    const uploadSection = document.getElementById('upload-section');
+    const fileInput = document.getElementById('file-input');
+    const workspace = document.getElementById('workspace');
+    const thumbnailStrip = document.getElementById('thumbnail-strip');
+    const splitInput = document.getElementById('split-input');
+    const splitError = document.getElementById('split-error');
+    const btnReset = document.getElementById('btn-reset');
+    const btnExecuteSplit = document.getElementById('btn-execute-split');
+    
+    const resultsSection = document.getElementById('results-section');
+    const resultList = document.getElementById('result-list');
+    const resultCount = document.getElementById('result-count');
+    const btnDownloadZip = document.getElementById('btn-download-zip');
+    
+    const loadingOverlay = document.getElementById('loading-overlay');
+    const loadingText = document.getElementById('loading-text');
+
+    /* =========================================
+       1. 파일 업로드 처리
+    ========================================= */
+    uploadSection.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        uploadSection.classList.add('border-blue-500', 'bg-blue-50');
+    });
+
+    uploadSection.addEventListener('dragleave', () => {
+        uploadSection.classList.remove('border-blue-500', 'bg-blue-50');
+    });
+
+    uploadSection.addEventListener('drop', (e) => {
+        e.preventDefault();
+        uploadSection.classList.remove('border-blue-500', 'bg-blue-50');
+        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+            handleFile(e.dataTransfer.files[0]);
+        }
+    });
+
+    fileInput.addEventListener('change', (e) => {
+        if (e.target.files && e.target.files.length > 0) {
+            handleFile(e.target.files[0]);
+        }
+    });
+
+    async function handleFile(file) {
+        if (file.type !== 'application/pdf') {
+            alert('PDF 파일만 업로드 가능합니다.');
+            return;
+        }
+
+        showLoading('PDF 불러오는 중...');
+        state.fileName = file.name;
+        state.baseName = file.name.replace(/\.pdf$/i, '');
+        
+        try {
+            const arrayBuffer = await file.arrayBuffer();
+            
+            // PDF.js 워커가 ArrayBuffer의 소유권을 이전(detach)시켜버려서
+            // 나중에 pdf-lib에서 분할 작업을 할 때 "detached ArrayBuffer" 에러가 발생합니다.
+            // 이를 방지하기 위해 pdf-lib 전용 복사본을 먼저 state에 저장합니다.
+            state.pdfBytes = arrayBuffer.slice(0);
+            
+            // PDF.js 로드 (원본을 넘김)
+            const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) });
+            const pdfDoc = await loadingTask.promise;
+            
+            state.numPages = pdfDoc.numPages;
+            state.splitPoints.clear();
+            
+            uploadSection.classList.add('hidden');
+            workspace.classList.remove('hidden');
+            workspace.classList.add('flex');
+            
+            await renderThumbnails(pdfDoc);
+            updateUI();
+        } catch (error) {
+            console.error(error);
+            alert('PDF 파일을 읽는 중 오류가 발생했습니다. 암호가 걸려있거나 손상된 파일일 수 있습니다.');
+        } finally {
+            hideLoading();
+        }
+    }
+
+    /* =========================================
+       2. 썸네일 렌더링
+    ========================================= */
+    async function renderThumbnails(pdfDoc) {
+        thumbnailStrip.innerHTML = '';
+        
+        // 레이아웃 뼈대 먼저 생성
+        for (let i = 1; i <= state.numPages; i++) {
+            // 페이지 아이템 생성
+            const pageItem = document.createElement('div');
+            pageItem.className = 'page-item';
+            pageItem.id = `page-${i}`;
+            
+            pageItem.innerHTML = `
+                <div class="part-badge">Part 1</div>
+                <div class="canvas-wrapper">
+                    <div class="skeleton" id="skeleton-${i}"></div>
+                    <canvas id="canvas-${i}" style="opacity:0; transition: opacity 0.3s;"></canvas>
+                </div>
+                <div class="text-xs text-gray-500 font-medium mt-2">${i} 쪽</div>
+            `;
+            thumbnailStrip.appendChild(pageItem);
+
+            // 갭 아이템 생성 (마지막 페이지 제외)
+            if (i < state.numPages) {
+                const gapItem = document.createElement('div');
+                gapItem.className = 'gap-item';
+                gapItem.dataset.index = i;
+                gapItem.innerHTML = `
+                    <div class="split-line"></div>
+                    <div class="split-btn">✂ 분리</div>
+                `;
+                
+                // 클릭 이벤트 바인딩
+                gapItem.addEventListener('click', () => {
+                    toggleSplitPoint(i);
+                });
+                
+                thumbnailStrip.appendChild(gapItem);
+            }
+        }
+
+        // 비동기로 캔버스 렌더링 진행 (UI 차단 방지)
+        for (let i = 1; i <= state.numPages; i++) {
+            renderPageToCanvas(pdfDoc, i);
+            // 메인 스레드 숨돌리기 (브라우저 응답성 유지)
+            await new Promise(r => setTimeout(r, 10));
+        }
+    }
+
+    async function renderPageToCanvas(pdfDoc, pageNum) {
+        try {
+            const page = await pdfDoc.getPage(pageNum);
+            const canvas = document.getElementById(`canvas-${pageNum}`);
+            const skeleton = document.getElementById(`skeleton-${pageNum}`);
+            const ctx = canvas.getContext('2d');
+            
+            // 썸네일 기준 가로폭 120px
+            const unscaledViewport = page.getViewport({ scale: 1.0 });
+            const scale = 120 / unscaledViewport.width;
+            const viewport = page.getViewport({ scale });
+            
+            canvas.width = viewport.width;
+            canvas.height = viewport.height;
+            
+            const renderContext = { canvasContext: ctx, viewport: viewport };
+            await page.render(renderContext).promise;
+            
+            skeleton.style.display = 'none';
+            canvas.style.opacity = '1';
+        } catch (error) {
+            console.error(`Page ${pageNum} render error:`, error);
+        }
+    }
+
+    /* =========================================
+       3. 상태 및 UI 동기화 (클릭 & 텍스트)
+    ========================================= */
+    function toggleSplitPoint(index) {
+        if (state.splitPoints.has(index)) {
+            state.splitPoints.delete(index);
+        } else {
+            state.splitPoints.add(index);
+        }
+        updateUI();
+        syncStateToInput();
+    }
+
+    function updateUI() {
+        const gaps = document.querySelectorAll('.gap-item');
+        gaps.forEach(gap => {
+            const idx = parseInt(gap.dataset.index);
+            if (state.splitPoints.has(idx)) {
+                gap.classList.add('active');
+            } else {
+                gap.classList.remove('active');
+            }
+        });
+
+        // Part 뱃지 업데이트
+        let currentPart = 1;
+        for (let i = 1; i <= state.numPages; i++) {
+            const pageItem = document.getElementById(`page-${i}`);
+            const badge = pageItem.querySelector('.part-badge');
+            
+            // 첫 페이지이거나 직전 페이지가 분할 포인트인 경우 새로운 파트 시작
+            if (i === 1 || state.splitPoints.has(i - 1)) {
+                pageItem.classList.add('start-of-part');
+                badge.textContent = `Part ${currentPart}`;
+            } else {
+                pageItem.classList.remove('start-of-part');
+            }
+            
+            // 현재 페이지가 분할 포인트면 다음 페이지를 위해 파트 번호 증가
+            if (state.splitPoints.has(i)) {
+                currentPart++;
+            }
+        }
+    }
+
+    // 시각적 갭 클릭 -> 텍스트 인풋 동기화
+    function syncStateToInput() {
+        if (state.splitPoints.size === 0) {
+            splitInput.value = '';
+            return;
+        }
+        const sorted = Array.from(state.splitPoints).sort((a, b) => a - b);
+        splitInput.value = sorted.join(', ');
+    }
+
+    // 텍스트 인풋 수정 -> 시각적 상태 동기화
+    splitInput.addEventListener('input', (e) => {
+        const val = e.target.value.trim();
+        splitError.classList.add('hidden');
+        splitError.classList.remove('block');
+        
+        if (!val) {
+            state.splitPoints.clear();
+            updateUI();
+            return;
+        }
+
+        const newSplits = new Set();
+        const parts = val.split(',');
+        let hasError = false;
+
+        for (let part of parts) {
+            part = part.trim();
+            if (!part) continue;
+
+            if (part.includes('-')) {
+                // 범위 입력 형식 (예: 1-5)
+                const range = part.split('-');
+                if (range.length === 2) {
+                    const end = parseInt(range[1]);
+                    if (!isNaN(end) && end > 0 && end < state.numPages) {
+                        newSplits.add(end);
+                    } else if (end >= state.numPages) {
+                        // 마지막 페이지 분할은 무시
+                    } else {
+                        hasError = true;
+                    }
+                } else {
+                    hasError = true;
+                }
+            } else {
+                // 단일 입력 형식 (예: 3)
+                const num = parseInt(part);
+                if (!isNaN(num) && num > 0 && num < state.numPages) {
+                    newSplits.add(num);
+                } else if (num >= state.numPages) {
+                    // 무시
+                } else {
+                    hasError = true;
+                }
+            }
+        }
+
+        if (hasError) {
+            splitError.classList.remove('hidden');
+            splitError.classList.add('block');
+        } else {
+            state.splitPoints = newSplits;
+            updateUI();
+        }
+    });
+
+    btnReset.addEventListener('click', () => {
+        state.splitPoints.clear();
+        updateUI();
+        syncStateToInput();
+    });
+
+    /* =========================================
+       4. PDF 분할 실행 (pdf-lib)
+    ========================================= */
+    btnExecuteSplit.addEventListener('click', async () => {
+        if (state.splitPoints.size === 0) {
+            alert('분리할 지점을 최소 1개 이상 지정해주세요.');
+            return;
+        }
+
+        showLoading('PDF 분할 중...');
+        try {
+            const pdfDoc = await PDFLib.PDFDocument.load(state.pdfBytes);
+            const splits = Array.from(state.splitPoints).sort((a, b) => a - b);
+            
+            // 페이지 범위 계산 (0-based index)
+            // 예: 10페이지, split=3, 7 => ranges: (0~2), (3~6), (7~9)
+            const ranges = [];
+            let start = 0;
+            for (const split of splits) {
+                ranges.push({ start: start, end: split - 1 });
+                start = split;
+            }
+            ranges.push({ start: start, end: state.numPages - 1 });
+
+            state.generatedFiles = [];
+            
+            for (let i = 0; i < ranges.length; i++) {
+                const range = ranges[i];
+                const newPdf = await PDFLib.PDFDocument.create();
+                
+                // 복사할 페이지 인덱스 배열 생성
+                const indices = [];
+                for (let p = range.start; p <= range.end; p++) {
+                    indices.push(p);
+                }
+                
+                const copiedPages = await newPdf.copyPages(pdfDoc, indices);
+                copiedPages.forEach(page => newPdf.addPage(page));
+                
+                const pdfBytes = await newPdf.save();
+                
+                // 파일명 제로 패딩 처리 (01, 02 ...)
+                const partNumStr = String(i + 1).padStart(2, '0');
+                const newFileName = `${state.baseName}_${partNumStr}.pdf`;
+                
+                state.generatedFiles.push({
+                    name: newFileName,
+                    bytes: pdfBytes,
+                    pageCount: indices.length
+                });
+            }
+
+            renderResults();
+            workspace.classList.add('hidden');
+            workspace.classList.remove('flex');
+            resultsSection.classList.remove('hidden');
+            resultsSection.classList.add('flex');
+
+        } catch (error) {
+            console.error('Split error:', error);
+            alert('PDF 분할 처리 중 오류가 발생했습니다.');
+        } finally {
+            hideLoading();
+        }
+    });
+
+    /* =========================================
+       5. 결과 렌더링 및 다운로드 (JSZip)
+    ========================================= */
+    function renderResults() {
+        resultCount.textContent = state.generatedFiles.length;
+        resultList.innerHTML = '';
+
+        state.generatedFiles.forEach((file, index) => {
+            const card = document.createElement('div');
+            card.className = 'bg-white border border-gray-200 rounded-lg p-4 flex justify-between items-center shadow-sm';
+            
+            card.innerHTML = `
+                <div class="flex-1 min-w-0 pr-4">
+                    <h4 class="text-sm font-bold text-gray-800 truncate mb-1">${file.name}</h4>
+                    <p class="text-xs text-gray-500 font-medium">Part ${index + 1} &bull; ${file.pageCount}쪽 &bull; ${(file.bytes.length / 1024).toFixed(1)} KB</p>
+                </div>
+                <button class="bg-gray-100 hover:bg-gray-200 text-gray-700 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap flex-shrink-0" onclick="downloadSingleFile(${index})">
+                    다운로드
+                </button>
+            `;
+            resultList.appendChild(card);
+        });
+    }
+
+    // 개별 파일 다운로드
+    window.downloadSingleFile = (index) => {
+        const file = state.generatedFiles[index];
+        const blob = new Blob([file.bytes], { type: "application/pdf" });
+        triggerDownload(blob, file.name);
+    };
+
+    // 전체 ZIP 다운로드
+    btnDownloadZip.addEventListener('click', async () => {
+        showLoading('ZIP 압축 중...');
+        try {
+            const zip = new JSZip();
+            state.generatedFiles.forEach(file => {
+                zip.file(file.name, file.bytes);
+            });
+            
+            const zipBlob = await zip.generateAsync({ type: "blob" });
+            triggerDownload(zipBlob, `${state.baseName}_분할파일.zip`);
+        } catch (error) {
+            console.error('ZIP error:', error);
+            alert('ZIP 압축 중 오류가 발생했습니다.');
+        } finally {
+            hideLoading();
+        }
+    });
+
+    // 다운로드 유틸리티 함수
+    function triggerDownload(blob, filename) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 100);
+    }
+
+    // 로딩 유틸리티 함수
+    function showLoading(text) {
+        loadingText.textContent = text;
+        loadingOverlay.classList.remove('hidden');
+        loadingOverlay.classList.add('flex');
+    }
+
+    function hideLoading() {
+        loadingOverlay.classList.add('hidden');
+        loadingOverlay.classList.remove('flex');
+    }
+
+</script>
+</body>
+</html>
